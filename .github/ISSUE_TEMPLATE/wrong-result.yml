@@ -1,0 +1,19 @@
+name: Wrong result
+description: doesitclick flagged something that works, or missed something that is broken
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: Smallest page that shows it
+      description: Paste the HTML, or link to a public page
+    validations: {required: true}
+  - type: textarea
+    attributes:
+      label: Command and output
+      render: text
+    validations: {required: true}
+  - type: input
+    attributes:
+      label: Version and operating system
+      placeholder: doesitclick 1.0.0, Windows 11
+    validations: {required: true}

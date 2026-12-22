@@ -1,0 +1,39 @@
+<!doctype html>
+<!-- A demo page with faults planted on purpose. Run: python3 skills/doesitclick/scripts/doesitclick.py examples/broken-shop.html --click -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Old Port Supply</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #1c1c1c; background: #fff; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 20px 28px; border-bottom: 1px solid #ddd; }
+  main { padding: 28px; }
+  h1 { font-size: 34px; line-height: 1.15; margin: 0 0 8px; }
+  button { font: inherit; font-weight: 600; padding: 12px 20px; border: 0; border-radius: 6px; background: #1c1c1c; color: #fff; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; margin: 20px 0; }
+  .sizes { width: 720px; border-collapse: collapse; }              /* fault: wider than a phone */
+  .sizes td, .sizes th { border: 1px solid #ccc; padding: 10px; text-align: left; }
+  .cover { position: relative; display: inline-block; }
+  .veil { position: absolute; inset: 0; }                          /* fault: invisible layer on a button */
+</style>
+</head>
+<body>
+<header><strong>Old Port Supply</strong><span id="cart">Cart: 0</span></header>
+<main>
+  <h1>Canvas tote bag</h1>
+  <p>Heavy cotton, two handles, made to be used.</p>
+  <div class="row">
+    <button onclick="cart.textContent = 'Cart: 1'">Add to cart</button>
+    <button onclick="startCheckout()">Checkout</button>            <!-- fault: function does not exist -->
+    <button>Save for later</button>                                <!-- fault: no handler -->
+    <span class="cover"><button onclick="alert('Shared')">Share</button><span class="veil"></span></span>
+  </div>
+  <table class="sizes"><tr><th>Size</th><th>Width</th><th>Height</th><th>Holds</th></tr>
+    <tr><td>Small</td><td>30 cm</td><td>34 cm</td><td>Books and lunch</td></tr>
+    <tr><td>Large</td><td>42 cm</td><td>46 cm</td><td>A week of shopping</td></tr></table>
+  <p style="margin-top:28px"><img src="tote-back.jpg" loading="lazy" width="280" height="180" alt="Back of the bag"></p>  <!-- fault: missing file -->
+</main>
+</body>
+</html>

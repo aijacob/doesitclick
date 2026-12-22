@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+doesitclick-out/
+.DS_Store
+dist/
+*.skill
+*.zip

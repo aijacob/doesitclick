@@ -1,0 +1,71 @@
+name: "doesitclick page check"
+description: "Load your pages in a real browser, press every button, and fail on errors, broken links and broken layouts."
+author: "Athul Iyju Jacob"
+branding:
+  icon: "mouse-pointer"
+  color: "yellow"
+inputs:
+  target:
+    description: "HTML file, folder with index.html, or URL"
+    required: true
+  viewports:
+    description: "Comma list: desktop, tablet, mobile or WIDTHxHEIGHT"
+    required: false
+    default: "desktop,mobile"
+  pages:
+    description: "Follow same-site links and check up to this many pages"
+    required: false
+    default: "1"
+  click:
+    description: "Press every button on the first page (local targets only)"
+    required: false
+    default: "false"
+  strict:
+    description: "Fail on warnings too"
+    required: false
+    default: "false"
+  ignore:
+    description: "Findings to leave out, one regular expression per line"
+    required: false
+    default: ""
+  out:
+    description: "Folder for screenshots and report.json"
+    required: false
+    default: "doesitclick-out"
+outputs:
+  ok:
+    description: "true when the check passed"
+    value: ${{ steps.check.outputs.ok }}
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: |
+        python -m pip install --quiet playwright
+        python -m playwright install --with-deps chromium
+    - id: check
+      shell: bash
+      env:
+        DIC_SCRIPT: ${{ github.action_path }}/skills/doesitclick/scripts/doesitclick.py
+        DIC_TARGET: ${{ inputs.target }}
+        DIC_VIEWPORTS: ${{ inputs.viewports }}
+        DIC_PAGES: ${{ inputs.pages }}
+        DIC_CLICK: ${{ inputs.click }}
+        DIC_STRICT: ${{ inputs.strict }}
+        DIC_IGNORE: ${{ inputs.ignore }}
+        DIC_OUT: ${{ inputs.out }}
+      run: |
+        set +e
+        ARGS=(--viewports "$DIC_VIEWPORTS" --pages "$DIC_PAGES" --out "$DIC_OUT")
+        [ "$DIC_CLICK" = "true" ] && ARGS+=(--click)
+        [ "$DIC_STRICT" = "true" ] && ARGS+=(--strict)
+        while IFS= read -r line; do [ -n "$line" ] && ARGS+=("--ignore=$line"); done <<< "$DIC_IGNORE"
+        LOG="$(mktemp)"
+        python "$DIC_SCRIPT" "${ARGS[@]}" -- "$DIC_TARGET" 2>&1 | tee "$LOG"
+        STATUS=${PIPESTATUS[0]}
+        { echo '````text'; cat "$LOG"; echo '````'; } >> "$GITHUB_STEP_SUMMARY"
+        if [ "$STATUS" -eq 0 ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; fi
+        exit "$STATUS"

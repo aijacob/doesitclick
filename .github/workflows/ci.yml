@@ -1,0 +1,41 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python skills/doesitclick/scripts/selftest.py
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: The broken demo page must fail
+        id: demo
+        continue-on-error: true
+        uses: ./
+        with:
+          target: examples/broken-shop.html
+          click: "true"
+      - if: steps.demo.outcome != 'failure'
+        run: exit 1
+      - name: Plugin manifests are valid JSON
+        run: |
+          for f in .claude-plugin/plugin.json .claude-plugin/marketplace.json; do
+            python -c "import json,sys; json.load(open(sys.argv[1]))" "$f" || exit 1
+          done
