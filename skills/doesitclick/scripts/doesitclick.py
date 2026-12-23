@@ -5,6 +5,7 @@ doesitclick - load a web page in a real browser and report what is broken.
 Usage:
   python3 doesitclick.py index.html                  # a page
   python3 doesitclick.py ./my-site --pages 20        # follow links through a site
+  python3 doesitclick.py site/blog/post.html --root site   # a page that uses /absolute paths
   python3 doesitclick.py block.html                  # an HTML fragment (Elementor block)
   python3 doesitclick.py ./app --click               # press every button (local only)
   python3 doesitclick.py ./WebGLBuild --wait-for "Loaded" --timeout 60000
@@ -20,7 +21,7 @@ Exit code: 0 no problems
            1 problems found
            2 a page failed to load
            3 the check could not run (bad path or option, no index.html,
-             Playwright or its browser missing)
+             Playwright or its browser missing, a crash in this tool)
 """
 import argparse
 import base64
@@ -29,12 +30,13 @@ import re
 import sys
 import threading
 import time
+import traceback
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, urldefrag, urlsplit
+from urllib.parse import quote, unquote, urldefrag, urlsplit
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 VIEWPORTS = {"desktop": (1280, 800), "tablet": (820, 1180), "mobile": (390, 844)}
 PHONE_MAX_SHORT_SIDE = 500
@@ -47,6 +49,11 @@ UNREACHABLE = re.compile(r"ERR_(NAME_NOT_RESOLVED|TUNNEL_CONNECTION_FAILED|PROXY
                          r"CONNECTION_\w+|ADDRESS_UNREACHABLE|TIMED_OUT|CERT_\w+)")
 NOT_A_PAGE = re.compile(r"\.(pdf|zip|jpe?g|png|gif|webp|avif|svg|ico|mp4|webm|mp3|wav|docx?|xlsx?|pptx?|"
                         r"apk|dmg|exe|xml|json|txt|css|js|woff2?)$", re.I)
+
+
+def is_local(url):
+    host = urlsplit(url).hostname or ""
+    return host in LOCAL_HOSTS or host.endswith(".localhost")
 
 
 def cannot_run(message):
@@ -74,7 +81,7 @@ def is_fragment(path):
     if path.suffix.lower() not in (".html", ".htm") or not path.is_file():
         return False
     text = path.read_text(encoding="utf-8", errors="replace")
-    text = re.sub(r"<!--.*?-->|<script\b.*?</script>", "", text, flags=re.S | re.I)
+    text = re.sub(r"<!--.*?-->|<(script|style|svg|template)\b.*?</\1\s*>", "", text, flags=re.S | re.I)
     return not FULL_PAGE.search(text)
 
 
@@ -98,9 +105,15 @@ class Handler(SimpleHTTPRequestHandler):
                 return p[: -len(ext)], enc
         return p, None
 
+    def send_response(self, code, message=None):
+        self.status = code
+        super().send_response(code, message)
+
     def do_GET(self):
         path = self.translate_path(self.path)
-        if not is_fragment(path):
+        # Only wrap what the browser opens as a page, not HTML that a script fetches.
+        opened = self.headers.get("Sec-Fetch-Dest", "document") in ("document", "iframe", "frame")
+        if not opened or not is_fragment(path):
             return super().do_GET()
         body = (WRAPPER % Path(path).read_text(encoding="utf-8", errors="replace")).encode("utf-8")
         self.send_response(200)
@@ -114,7 +127,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         enc = self._split_encoding(self.path)[1]
-        if enc:
+        if enc and getattr(self, "status", 0) == 200:
             self.send_header("Content-Encoding", enc)
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
@@ -136,20 +149,46 @@ def start_server(root):
     return server
 
 
-def resolve_target(target):
+def root_for(page):
+    """Folder to serve for a single file. Normally its own folder, but a page that uses
+    ../css/style.css needs a parent folder too, so climb as far as its links really go."""
+    root = page.parent
+    if page.suffix.lower() not in (".html", ".htm"):
+        return root
+    text = page.read_text(encoding="utf-8", errors="replace")
+    for ref in re.findall(r"""(?:src|href|poster|data|action)\s*=\s*["']?((?:\.\./)+[^"'\s>?#]*)|"""
+                          r"""(?:url\(|from|import|fetch\()\s*["']?((?:\.\./)+[^"'\s)?#]*)""", text, re.I):
+        ref = unquote(ref[0] or ref[1])
+        top = page.parent
+        for _ in range(ref.count("../")):
+            top = top.parent
+        if (page.parent / ref).exists() and root.is_relative_to(top):
+            root = top
+    return root
+
+
+def resolve_target(target, root=None):
     """Return (url, server_or_None). Local paths are served over http://127.0.0.1."""
     if re.match(r"https?://", target, re.I):
         return target, None
     path = Path(target).expanduser().resolve()
     if not path.exists():
         cannot_run(f"Not found: {path}")
+    if path.is_file() and path.suffix.lower() not in (".html", ".htm", ".xhtml"):
+        cannot_run(f"Not an HTML page: {path}. For PHP and other server pages, start the server and pass its http://localhost address.")
     if path.is_dir():
-        if not any((path / n).is_file() for n in ("index.html", "index.htm")):
+        index = next((path / n for n in ("index.html", "index.htm") if (path / n).is_file()), None)
+        if not index:
             cannot_run(f"No index.html in {path}. Point at the page itself or at the site's root folder.")
-        server = start_server(path)
-        return f"http://127.0.0.1:{server.server_port}/", server
-    server = start_server(path.parent)
-    return f"http://127.0.0.1:{server.server_port}/{quote(path.name)}", server
+        folder = Path(root).expanduser().resolve() if root else path
+    else:
+        folder = Path(root).expanduser().resolve() if root else root_for(path)
+    if not folder.is_dir() or not path.is_relative_to(folder):
+        cannot_run(f"{path} is not inside the --root folder {folder}")
+    server = start_server(folder)
+    inside = path.relative_to(folder).as_posix()
+    inside = "" if inside == "." else quote(inside) + ("/" if path.is_dir() else "")
+    return f"http://127.0.0.1:{server.server_port}/{inside}", server
 
 
 def parse_viewport(text):
@@ -184,9 +223,13 @@ async () => {
   let y = 0, steps = 0;
   while (y < bottom() && steps++ < 100) { y += step; go(y); await pause(60); }
   const reached = y >= bottom();
-  document.querySelectorAll('img[loading="lazy"]').forEach(i => { i.loading = 'eager'; });
+  const roots = [document];
+  for (let i = 0; i < roots.length; i++)
+    for (const el of roots[i].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+  const imgs = roots.flatMap(r => [...r.querySelectorAll('img')]);
+  imgs.forEach(i => { if (i.loading === 'lazy') i.loading = 'eager'; });
   const deadline = Date.now() + 8000;
-  while (Date.now() < deadline && [...document.images].some(i => !i.complete)) await pause(100);
+  while (Date.now() < deadline && imgs.some(i => !i.complete)) await pause(100);
   go(0);
   await pause(200);
   return reached;
@@ -195,7 +238,14 @@ async () => {
 
 PAGE_CHECKS_JS = r"""
 (touch) => {
-  const doc = document.documentElement, vw = doc.clientWidth;
+  const doc = document.documentElement, body = document.body || doc, vw = doc.clientWidth;
+  // querySelectorAll stops at web components, so look inside open shadow roots as well.
+  const roots = [document];
+  for (let i = 0; i < roots.length; i++)
+    for (const el of roots[i].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+  const all = sel => roots.flatMap(r => [...r.querySelectorAll(sel)]);
+  const up = el => el.assignedSlot || el.parentElement || el.getRootNode().host || null;
+  const ignored = el => { for (let p = el; p; p = up(p)) if (p.getAttribute('aria-hidden') === 'true' || p.inert) return true; return false; };
   const cap = (list, n = 10) => [...new Set(list)].slice(0, n);
   const label = el => {
     const id = el.id ? '#' + el.id : '';
@@ -209,36 +259,43 @@ PAGE_CHECKS_JS = r"""
     : el.getClientRects().length > 0;
   const clips = v => v === 'hidden' || v === 'clip' || v === 'auto' || v === 'scroll';
   const insideClip = el => {
-    for (let p = el.parentElement; p && p !== document.body && p !== doc; p = p.parentElement)
-      if (clips(getComputedStyle(p).overflowX)) return true;
+    if (getComputedStyle(el).position === 'fixed') return true;  // never makes a page scroll
+    for (let p = up(el); p && p !== body && p !== doc; p = up(p)) {
+      const s = getComputedStyle(p);
+      if (clips(s.overflowX) || s.position === 'fixed') return true;
+    }
     return false;
   };
 
   // Sideways overflow. If html/body clips it, nobody can scroll: content is cut off instead.
   const wide = doc.scrollWidth > vw + 1;
   const hidden = v => v === 'hidden' || v === 'clip';
-  const pageClips = hidden(getComputedStyle(doc).overflowX) || hidden(getComputedStyle(document.body).overflowX);
+  const pageClips = hidden(getComputedStyle(doc).overflowX) || hidden(getComputedStyle(body).overflowX);
   const offenders = [], guilty = [];
   if (wide) {
-    const rtl = getComputedStyle(doc).direction === 'rtl' || getComputedStyle(document.body).direction === 'rtl';
-    for (const el of document.querySelectorAll('body *')) {
+    const rtl = getComputedStyle(doc).direction === 'rtl' || getComputedStyle(body).direction === 'rtl';
+    for (const el of all('*')) {
+      if (!body.contains(el) && el.getRootNode() === document) continue;
       const r = el.getBoundingClientRect();
       if (!r.width || insideClip(el) || guilty.some(g => g.contains(el))) continue;
-      if (rtl ? r.left >= -1 : r.right <= vw + 1) continue;
+      const left = r.left + scrollX, right = r.right + scrollX;  // phones may open scrolled sideways
+      if (rtl ? left >= -1 : right <= vw + 1) continue;
+      // With clipping on, something parked wholly off screen is a closed menu, not cut off content.
+      if (pageClips && (rtl ? right <= 0 : left >= vw)) continue;
       guilty.push(el);
-      offenders.push(label(el) + (rtl ? ' (left edge ' + Math.round(r.left) : ' (right edge ' + Math.round(r.right)) + 'px)');
+      offenders.push(label(el) + (rtl ? ' (left edge ' + Math.round(left) : ' (right edge ' + Math.round(right)) + 'px)');
       if (offenders.length >= 5) break;
     }
   }
 
-  const imgs = [...document.images], src = i => i.currentSrc || i.src || '(img with no src)';
+  const imgs = all('img'), src = i => i.currentSrc || i.src || '(img with no src)';
 
   // Names a screen reader would announce.
-  const byIds = ids => (ids || '').split(/\s+/).map(i => document.getElementById(i)?.textContent || '').join('').trim();
+  const byIds = ids => (ids || '').split(/\s+/).map(i => document.getElementById(i)?.textContent || '').join(' ').trim();
   const named = el => (el.getAttribute('aria-label') || '').trim() || byIds(el.getAttribute('aria-labelledby')) || (el.title || '').trim();
-  const fields = [...document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]),select,textarea')].filter(visible);
-  const controls = [...document.querySelectorAll('button,[role=button],a[href],input[type=submit],input[type=button]')].filter(visible);
-  const unnamed = controls.filter(el => !named(el) && !(el.textContent || '').trim() && !(el.value || '').trim()
+  const fields = all('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]),select,textarea').filter(visible);
+  const controls = all('button,[role=button],a[href],input[type=submit],input[type=button],input[type=image]').filter(visible);
+  const unnamed = controls.filter(el => !ignored(el) && !named(el) && !(el.alt || '').trim() && !(el.textContent || '').trim() && !(el.value || '').trim()
     && !(el.tagName === 'INPUT' && el.type === 'submit') && ![...el.querySelectorAll('img[alt],svg title,[aria-label]')]
       .some(c => (c.getAttribute('alt') || c.getAttribute('aria-label') || c.textContent || '').trim()));
 
@@ -246,7 +303,7 @@ PAGE_CHECKS_JS = r"""
   const covered = [], small = [];
   const x0 = scrollX, y0 = scrollY;
   for (const el of [...controls, ...fields].slice(0, 200)) {
-    if (el.disabled || getComputedStyle(el).pointerEvents === 'none') continue;
+    if (el.matches(':disabled') || ignored(el) || getComputedStyle(el).pointerEvents === 'none') continue;
     el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     const r = el.getBoundingClientRect();
     if (touch && r.width > 2 && r.height > 2 && (r.width < 24 || r.height < 24) && getComputedStyle(el).display !== 'inline'
@@ -255,7 +312,7 @@ PAGE_CHECKS_JS = r"""
     if (r.width < 2 || r.height < 2 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
     if (getComputedStyle(el).display === 'inline' && el.getClientRects().length > 1) continue;  // wrapped link
     let cut = false;  // clipped by a slider or scroll area rather than covered
-    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    for (let p = up(el); p && p !== body && p !== doc; p = up(p)) {
       if (getComputedStyle(p).overflow === 'visible') continue;
       const b = p.getBoundingClientRect();
       if (x < b.left || x > b.right || y < b.top || y > b.bottom) { cut = true; break; }
@@ -267,35 +324,45 @@ PAGE_CHECKS_JS = r"""
       if (!inner || inner === hit) break;
       hit = inner;
     }
-    if (!hit || el.contains(hit) || hit.contains(el) || [...(el.labels || [])].some(l => l.contains(hit))) continue;
+    let related = false;
+    for (let p = hit; p; p = up(p)) if (p === el) related = true;
+    for (let p = el; p; p = up(p)) if (p === hit) related = true;
+    if (!hit || related || [...(el.labels || [])].some(l => l.contains(hit))) continue;
     covered.push(label(el) + ' is under ' + label(hit));
   }
   window.scrollTo({ left: x0, top: y0, behavior: 'instant' });
 
-  const ids = [...document.querySelectorAll('[id]')].map(e => e.id).filter(Boolean);
-  const hashes = [...document.querySelectorAll('a[href^="#"]')].map(a => a.getAttribute('href').slice(1))
-    .filter(h => h && h !== 'top' && /^[^/!?=&]+$/.test(h));
+  const twice = roots.flatMap(r => {
+    const ids = [...r.querySelectorAll('[id]')].map(e => e.id).filter(Boolean);
+    return ids.filter((x, i) => ids.indexOf(x) !== i);
+  });
+  const hashes = all('a[href^="#"]').map(a => a.getAttribute('href').slice(1))
+    .filter(h => h && h !== '0' && h.toLowerCase() !== 'top' && /^[^/!?=&]+$/.test(h));
   const exists = h => { let d = h; try { d = decodeURIComponent(h); } catch {}
-    return document.getElementById(d) || document.getElementById(h) || document.getElementsByName(d).length; };
-  const drawn = [...document.querySelectorAll('img,svg,canvas,video,iframe,input,button,object,embed')].some(visible);
+    return roots.some(r => r.getElementById(d) || r.getElementById(h)) || document.getElementsByName(d).length; };
+  const drawn = all('img,svg,canvas,video,iframe,input,button,object,embed').some(visible);
+  const words = roots.some(r => r === document ? (body.innerText ?? doc.textContent ?? '').trim()
+    : [...r.children].some(c => (c.innerText || '').trim()));
+  const html = doc.tagName === 'HTML';
   return {
     title: document.title,
-    has_viewport_meta: !!document.querySelector('meta[name="viewport"]'),
-    has_lang: !!doc.lang,
+    has_viewport_meta: !html || !!document.querySelector('meta[name="viewport"]'),
     page_width: doc.scrollWidth, screen_width: vw,
     horizontal_overflow: wide && !pageClips, clipped_overflow: wide && pageClips,
     overflowing_elements: offenders,
-    no_content: !(document.body?.innerText || '').trim() && !drawn,
-    has_canvas: !!document.querySelector('canvas'),
+    no_content: html && !words && !drawn,
+    canvas_on_first_screen: all('canvas').some(c => { const r = c.getBoundingClientRect();
+      return visible(c) && r.width * r.height > innerWidth * innerHeight / 4 && r.top < innerHeight && r.bottom > 0; }),
     broken_images: cap(imgs.filter(i => i.complete && !i.naturalWidth && (i.currentSrc || i.src)).map(src), 50),
-    images_still_loading: cap(imgs.filter(i => !i.complete).map(src)),
-    images_missing_alt: cap(imgs.filter(i => !i.hasAttribute('alt')).map(src)),
-    fields_without_label: cap(fields.filter(f => !f.labels?.length && !named(f)).map(f => label(f) + (f.name ? ' name=' + f.name : ''))),
+    images_still_loading: cap(imgs.filter(i => !i.complete && i.loading !== 'lazy').map(src)),
+    images_missing_alt: cap(imgs.filter(i => !i.hasAttribute('alt') && !ignored(i) && !/^(none|presentation)$/.test(i.getAttribute('role')) && !named(i)).map(src)),
+    fields_without_label: cap(fields.filter(f => !ignored(f) && !f.labels?.length && !named(f)).map(f => label(f) + (f.name ? ' name=' + f.name : ''))),
     controls_without_name: cap(unnamed.map(label)),
     covered_controls: cap(covered),
     small_tap_targets: cap(small),
     missing_anchors: cap(hashes.filter(h => !exists(h)).map(h => '#' + h)),
-    duplicate_ids: cap(ids.filter((x, i) => ids.indexOf(x) !== i)),
+    duplicate_ids: cap(twice),
+    links: all('a[href]').map(a => a.href).filter(h => typeof h === 'string'),
   };
 }
 """
@@ -348,10 +415,39 @@ async ([a, b]) => {
 }
 """
 
-CLICKABLE = ('button:not([disabled]), [role=button]:not([aria-disabled=true]), input[type=button]:not([disabled]), '
-             'input[type=submit]:not([disabled]), summary, a[href^="#"], a:not([href])[onclick]')
+CLICKABLE = ("button:enabled, [role=button]:not([aria-disabled=true]), [role=tab], [role=switch], [role=menuitem], "
+             "input[type=button]:enabled, input[type=submit]:enabled, input[type=reset]:enabled, input[type=image]:enabled, "
+             "summary, a[href^='#'], a[href^='javascript:'], a:not([href])[onclick]")
+# Some buttons do their job without changing a pixel. Note those jobs so they don't look dead.
+EFFECTS_JS = """
+(() => {
+  const did = window.__dicDid = [];
+  const wrap = (o, k, text, skip) => {
+    if (!o || typeof o[k] !== 'function') return;
+    const real = o[k];
+    try { o[k] = function (...a) { did.push(text); return skip ? undefined : real.apply(this, a); }; } catch {}
+  };
+  wrap(window, 'print', 'opened the print dialog', true);
+  wrap(window.Clipboard?.prototype, 'writeText', 'copied to the clipboard');
+  wrap(window.Clipboard?.prototype, 'write', 'copied to the clipboard');
+  wrap(Document.prototype, 'execCommand', 'ran an edit command such as copy');
+  wrap(window.Navigator?.prototype, 'share', 'opened the share sheet');
+  wrap(window.HTMLMediaElement?.prototype, 'play', 'played media');
+  wrap(window.HTMLMediaElement?.prototype, 'pause', 'paused media');
+  wrap(window.AudioScheduledSourceNode?.prototype, 'start', 'played a sound');
+  wrap(window.SpeechSynthesis?.prototype, 'speak', 'spoke');
+  wrap(window.Storage?.prototype, 'setItem', 'saved something in the browser');
+  wrap(window.Storage?.prototype, 'removeItem', 'cleared something in the browser');
+  document.addEventListener('invalid', () => did.push('asked for missing form fields'), true);
+})()
+"""
 WATCH_JS = """
-() => { window.__dic = 0; new MutationObserver(l => { window.__dic += l.length; })
+() => {
+  const still = new CSSStyleSheet();  // a blinking text cursor is not the page moving
+  still.replaceSync('* { caret-color: transparent !important }');
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, still];
+  document.activeElement?.blur?.();  // any press takes focus from an autofocused field
+  window.__dic = 0; new MutationObserver(l => { window.__dic += l.length; })
   .observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); }
 """
 
@@ -363,6 +459,8 @@ class Checker:
         self.p, self.browser, self.args, self.out, self.local = playwright, browser, args, out_dir, local
         self.ignore = [re.compile(i) for i in args.ignore]
         self.helper = None
+        self.origin = None  # (scheme, host) of the first page once redirects have settled
+        self.names = {}  # screenshot prefix -> page, so two pages never share one
 
     def context(self, size, kind, **extra):
         touch = kind in ("mobile", "tablet")
@@ -392,14 +490,37 @@ class Checker:
     def same_image(self, a, b):
         return a == b or self.in_helper(SAME_IMAGE_JS, a, b)
 
+    def open(self, page, url):
+        """Load a page. False means it is usable but something on it never finished loading."""
+        start = time.monotonic()
+        page.goto(url, wait_until="domcontentloaded", timeout=self.args.timeout)
+        left = self.args.timeout - (time.monotonic() - start) * 1000
+        try:
+            page.wait_for_load_state("load", timeout=max(1000, left))
+            return True
+        except Exception as e:  # noqa: BLE001
+            if "Timeout" not in type(e).__name__:
+                raise
+            return False
+
+    def prefix(self, url, root):
+        base = slug = slug_for(url, root)
+        n = 2
+        while self.names.setdefault(slug.lower(), url) != url:  # some disks ignore case
+            slug, n = f"{base}{n}-", n + 1
+        return slug
+
     def wait_ready(self, page, log):
         if self.args.wait_for:
             deadline = time.monotonic() + self.args.timeout / 1000
             while time.monotonic() < deadline:
                 if any(self.args.wait_for in line for line in log):
                     break
-                if page.evaluate("t => (document.body?.innerText || '').includes(t)", self.args.wait_for):
-                    break
+                try:
+                    if page.evaluate("t => (document.body?.innerText || '').includes(t)", self.args.wait_for):
+                        break
+                except Exception:  # noqa: BLE001 - the page is navigating; look again
+                    pass
                 page.wait_for_timeout(200)
             else:
                 return False
@@ -419,6 +540,8 @@ class Checker:
             if listening[0] and text not in where and not any(i.search(text) for i in self.ignore):
                 where.append(text)
 
+        blocked_scripts = []
+
         def on_console(m):
             if not listening[0]:
                 return
@@ -430,14 +553,16 @@ class Checker:
             if m.type in ("error", "warning") and not m.text.startswith("Failed to load resource"):
                 # failed resources are reported once, from the network events below
                 add(problems if m.type == "error" else warnings,
-                    f"console {m.type}: {m.text}" + (f" ({src}:{line + 1})" if src else ""))
+                    f"console {m.type}: {m.text[:500]}" + (f" ({src}:{line + 1})" if src else ""))
 
         def on_failed(req):
             why = req.failure or "failed"
             if "ERR_ABORTED" in why or "NS_BINDING_ABORTED" in why:
                 return  # the page cancelled it itself, e.g. a paused video
-            if urlsplit(req.url).hostname != host and UNREACHABLE.search(why):
+            if urlsplit(req.url).hostname != host and not is_local(req.url) and UNREACHABLE.search(why):
                 unreachable.add(req.url)
+                if req.resource_type == "script":
+                    blocked_scripts.append(req.url)
                 add(warnings, f"could not reach from here (may be this machine's network, not the page): {req.url} {why}")
             else:
                 add(problems, f"request failed: {req.url} {why}")
@@ -446,26 +571,28 @@ class Checker:
         try:
             page = context.new_page()
             page.on("console", on_console)
-            page.on("pageerror", lambda e: add(problems, f"script error: {e}"))
+            page.on("pageerror", lambda e: add(problems, f"script error: {str(e)[:500]}"))
             page.on("requestfailed", on_failed)
-            page.on("response", lambda s: s.status >= 400 and add(problems, f"HTTP {s.status}: {s.url}"))
+            page.on("response", lambda s: s.status >= 400 and add(problems, f"HTTP {s.status}: {s.url[:500]}"))
             try:
-                page.goto(url, wait_until="load", timeout=self.args.timeout)
+                finished = self.open(page, url)
             except Exception as e:  # noqa: BLE001
                 r["load_error"] = str(e).splitlines()[0]
+                if self.origin and "Download is starting" in str(e):
+                    r["skipped"] = "a download, not a page"
+                return r, []
+            if not finished:
+                add(warnings, f"still loading after {self.args.timeout} ms: checked as it was")
+            here = tuple(urlsplit(page.url)[:2])
+            self.origin = self.origin or here
+            if here != self.origin:
+                r["skipped"] = f"redirects to another site, {here[1]}"
                 return r, []
 
             if not self.wait_ready(page, log):
                 add(problems, f"never saw {self.args.wait_for!r} within {self.args.timeout} ms")
             if not self.args.no_scroll and page.evaluate(LOAD_LAZY_JS) is False:
                 add(warnings, "page is very long or endless: images past the first 100 screens were not checked")
-            facts = page.evaluate(PAGE_CHECKS_JS, kind != "desktop")
-            r["facts"] = facts
-
-            links = page.evaluate("() => [...document.querySelectorAll('a[href]')].map(a => a.href)")
-            links = [u for u in dict.fromkeys(urldefrag(u)[0] for u in links)
-                     if urlsplit(u)[:2] == urlsplit(page.url)[:2]]
-
             shot = self.out / f"{slug}{name}{'-dark' if self.args.dark else ''}.png"
             first = page.screenshot()
             tall = page.evaluate("document.documentElement.scrollHeight")
@@ -485,7 +612,15 @@ class Checker:
                 if tall > SLICE * MAX_SLICES:
                     add(warnings, f"page is {tall}px tall: screenshots stop at {SLICE * MAX_SLICES}px")
 
+            # The checks scroll carousels and panels about, so they run after the screenshots.
+            facts = page.evaluate(PAGE_CHECKS_JS, kind != "desktop")
+            links = [u for u in dict.fromkeys(urldefrag(u)[0] for u in facts.pop("links"))
+                     if tuple(urlsplit(u)[:2]) == here]
+            r["facts"] = {k: [str(x)[:500] for x in v] if isinstance(v, list) else v for k, v in facts.items()}
+
             self.judge(facts, unreachable, kind, first, lambda t: add(problems, t), lambda t: add(warnings, t))
+            if blocked_scripts and any(x.startswith("script error") for x in problems):
+                add(warnings, "a script could not be reached from here, which may be what caused the script errors")
 
             listening[0] = False  # link checks log their own 404s in the console
             if check_links and links:
@@ -505,12 +640,13 @@ class Checker:
             context.close()
 
     def judge(self, f, unreachable, kind, first, problem, warn):
-        if f["no_content"]:
-            problem("page is blank: no text, images or controls")
-        elif self.one_colour(first):
-            (problem if f["has_canvas"] else warn)(
-                "first screen is one flat colour" + (" (canvas not drawing, or still loading: try --wait-for)"
-                                                      if f["has_canvas"] else ""))
+        if self.one_colour(first):
+            if f["no_content"]:
+                problem("page is blank: no text, images or controls")
+            else:
+                (problem if f["canvas_on_first_screen"] else warn)(
+                    "first screen is one flat colour" + (" (canvas not drawing, or still loading: try --wait-for)"
+                                                          if f["canvas_on_first_screen"] else ""))
         who = "; ".join(f["overflowing_elements"]) or "element not identified"
         if f["horizontal_overflow"]:
             problem(f"scrolls sideways: page is {f['page_width']}px on a {f['screen_width']}px screen: {who}")
@@ -539,35 +675,50 @@ class Checker:
         results, total, i = [], None, 0
         while total is None or i < min(total, MAX_CLICKS):
             context = self.context(size, kind, service_workers="block")
-            errors, effects, armed = [], [], [False]
+            errors, effects, armed, log, before_click = [], [], [False], [], set()
             try:
                 def guard(route):
                     q = route.request
-                    if q.method not in ("GET", "HEAD", "OPTIONS") and urlsplit(q.url).hostname not in LOCAL_HOSTS:
-                        effects.append(f"tried to send data to {urlsplit(q.url).hostname} (blocked)")
+                    if q.method not in ("GET", "HEAD", "OPTIONS") and not is_local(q.url):
+                        if armed[0]:
+                            effects.append(f"tried to send data to {urlsplit(q.url).hostname} (blocked)")
                         return route.abort()
                     return route.continue_()
 
                 context.route("**/*", guard)
+                context.add_init_script(EFFECTS_JS)
                 page = context.new_page()
 
                 def on_console(m):
+                    log.append(m.text)
                     if armed[0] and m.type == "error" and not m.text.startswith("Failed to load resource"):
                         errors.append(m.text)
 
+                def did(text):
+                    if armed[0]:  # what the page did by itself while loading doesn't count
+                        effects.append(text)
+
                 def on_dialog(d):
-                    effects.append(f"{d.type} dialog")
+                    did(f"{d.type} dialog")
                     d.dismiss()
+
+                def on_request(q):
+                    key = (q.method, q.url.split("?")[0])
+                    if not armed[0]:
+                        before_click.add(key)
+                    elif key not in before_click:  # not just the page polling
+                        effects.append("network request")
 
                 page.on("pageerror", lambda e: armed[0] and errors.append(str(e)))
                 page.on("console", on_console)
                 page.on("dialog", on_dialog)
-                page.on("popup", lambda _: effects.append("opened a new tab"))
-                page.on("download", lambda _: effects.append("download"))
-                page.on("request", lambda q: armed[0] and effects.append("network request"))
-                page.goto(url, wait_until="load", timeout=self.args.timeout)
-                self.wait_ready(page, [])
-                found = page.locator(CLICKABLE).filter(visible=True)
+                page.on("popup", lambda _: did("opened a new tab"))
+                page.on("download", lambda _: did("download"))
+                page.on("filechooser", lambda _: did("opened the file picker"))
+                page.on("request", on_request)
+                self.open(page, url)
+                self.wait_ready(page, log)
+                found = page.locator(f"css={CLICKABLE}").locator("visible=true")
                 total = found.count() if total is None else total
                 if i >= found.count():
                     break
@@ -576,27 +727,43 @@ class Checker:
                                    ".trim().replace(/\\s+/g, ' ').slice(0, 50)")
                 item = {"control": text}
                 results.append(item)
+                by_hand = False
                 try:
                     el.hover(timeout=3000)
-                except Exception:  # noqa: BLE001
-                    item["result"] = "blocked: could not be reached with a pointer (covered or off screen)"
-                    continue
+                except Exception as e:  # noqa: BLE001
+                    box = el.bounding_box()
+                    if "intercepts pointer events" in str(e) or "outside of the viewport" in str(e) or not box:
+                        item["result"] = "blocked: could not be reached with a pointer (covered or off screen)"
+                        continue
+                    # Playwright waits for a control to hold still, which a pulsing one never does.
+                    by_hand = True
+                    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
                 page.evaluate(WATCH_JS)
                 page.wait_for_timeout(400)
-                a = page.screenshot()
+                def look():  # by default Playwright hides the cursor by editing each field, which looks like a change
+                    return page.screenshot(caret="initial")
+
+                a = look()
                 page.wait_for_timeout(250)
-                b = page.screenshot()
+                b = look()
                 moving = not self.same_image(a, b) or page.evaluate("window.__dic") > 0
-                before = (page.url, page.evaluate("scrollY"))
+                before = (page.url.rstrip("#"), page.evaluate("scrollY"))
+                quiet = page.evaluate("(window.__dicDid || []).length")
                 page.evaluate("window.__dic = 0")
                 armed[0] = True
-                el.click(timeout=3000, no_wait_after=True)
+                if by_hand:
+                    box = el.bounding_box()
+                    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                else:
+                    el.click(timeout=3000, no_wait_after=True)
                 page.wait_for_timeout(600)
-                if page.url != before[0]:
+                if page.url.rstrip("#") != before[0]:  # a bare "#" is a link that goes nowhere
                     effects.append("changed the address")
-                elif page.evaluate("scrollY") != before[1]:
+                else:
+                    effects += page.evaluate("n => (window.__dicDid || []).slice(n)", quiet)
+                if page.url.rstrip("#") == before[0] and page.evaluate("scrollY") != before[1]:
                     effects.append("scrolled")
-                if not moving and (page.evaluate("window.__dic || 0") > 0 or not self.same_image(page.screenshot(), b)):
+                if not moving and (page.evaluate("window.__dic || 0") > 0 or not self.same_image(look(), b)):
                     effects.append("changed the page")
                 errors = [e for e in errors if not any(x.search(e) for x in self.ignore)]
                 item["result"] = (f"error: {'; '.join(dict.fromkeys(errors))}" if errors
@@ -608,7 +775,7 @@ class Checker:
                     results[-1]["result"] = ("ok: " + ", ".join(dict.fromkeys(effects)) if effects
                                              else f"unclear: {str(e).splitlines()[0]}")
                 elif total is None:
-                    return [{"control": "(page)", "result": f"error: {str(e).splitlines()[0]}"}], 0
+                    return [{"control": "(page)", "result": f"error: could not test the buttons: {str(e).splitlines()[0]}"}], 0
             finally:
                 context.close()
                 i += 1
@@ -628,6 +795,7 @@ def slug_for(url, root):
 def main():
     ap = ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target", help="HTML file, folder with index.html, or http(s) URL")
+    ap.add_argument("--root", metavar="FOLDER", help="for a local file: the site folder it belongs to, so /css/style.css and similar paths work")
     ap.add_argument("--viewports", default="desktop,mobile",
                     help=f"comma list from {', '.join(VIEWPORTS)} or WIDTHxHEIGHT[:mobile|tablet|desktop] (default: desktop,mobile)")
     ap.add_argument("--pages", type=int, default=1, help="follow same-site links and check up to this many pages")
@@ -649,6 +817,9 @@ def main():
     for stream in (sys.stdout, sys.stderr):  # Windows consoles default to a legacy code page
         stream.reconfigure(encoding="utf-8", errors="replace")
 
+    for option, value, least in (("--pages", args.pages, 1), ("--wait", args.wait, 0), ("--timeout", args.timeout, 1)):
+        if value < least:
+            ap.error(f"{option} must be {least} or more")
     sizes = list({v[0]: v for v in map(parse_viewport, args.viewports.split(","))}.values())
     for pattern in args.ignore:
         try:
@@ -660,13 +831,16 @@ def main():
     except ImportError:
         cannot_run("Playwright is not installed. Run: pip install playwright && playwright install chromium")
 
-    url, server = resolve_target(args.target)
-    local = urlsplit(url).hostname in LOCAL_HOSTS
+    url, server = resolve_target(args.target, args.root)
+    local = is_local(url)
     if args.click and not local:
         cannot_run("--click presses every button, which on a live site could submit forms or place orders. "
                    "It only runs on local files and localhost. Test a copy, or script the exact clicks you want.")
     out_dir = Path(args.out).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        cannot_run(f"Cannot use {out_dir} as the output folder: {e}")
 
     report = {"url": url, "results": []}
     if server and Path(args.target).expanduser().is_file() and is_fragment(Path(args.target).expanduser()):
@@ -677,20 +851,25 @@ def main():
         except Exception as e:  # noqa: BLE001
             cannot_run(f"Could not start {args.browser}. Try: playwright install {args.browser}\n{str(e).splitlines()[0]}")
         checker = Checker(p, browser, args, out_dir, local)
-        root = urldefrag(url)[0]
-        queue, seen = [url], {root}
-        done = 0
-        while queue and done < max(1, args.pages):
+        def same_page(u):  # /blog/ and /blog/index.html are one page
+            return re.sub(r"/index\.html?$", "/", urldefrag(u)[0])
+
+        queue, seen, done, report["skipped"] = [url], {same_page(url)}, 0, []
+        while queue and done < args.pages:
             current = queue.pop(0)
-            done += 1
+            slug = checker.prefix(current, url)
             for n, vp in enumerate(sizes):
-                result, links = checker.check(current, vp, slug_for(current, url), (args.links or local) and n == 0)
+                result, links = checker.check(current, vp, slug, (args.links or local) and n == 0)
+                if "skipped" in result:
+                    report["skipped"].append(f"{current}: {result['skipped']}")
+                    break
                 report["results"].append(result)
                 for link in links:
-                    same = link.removesuffix("index.html")
-                    if link not in seen and same not in seen and not NOT_A_PAGE.search(urlsplit(link).path):
-                        seen.update((link, same))
+                    if same_page(link) not in seen and not NOT_A_PAGE.search(urlsplit(link).path):
+                        seen.add(same_page(link))
                         queue.append(link)
+            else:
+                done += 1
         report["pages_checked"], report["pages_not_checked"] = done, len(queue) if args.pages > 1 else 0
         if args.click:
             report["clicks"] = {}
@@ -739,6 +918,7 @@ def summary(report, out_dir):
     for size, items in report.get("clicks", {}).items():
         lines.append(f"\nbuttons pressed at {size}:")
         lines += [f"  {c['control']!r}: {c['result']}" for c in items] or ["  none found"]
+    lines += [f"\nskipped {s}" for s in report["skipped"]]
     if report["pages_not_checked"]:
         lines.append(f"\n{report['pages_not_checked']} more linked page(s) not checked: raise --pages")
     lines.append(f"\nfull report: {out_dir / 'report.json'}\nNow look at the screenshots: blank areas, unreadable text "
@@ -747,4 +927,8 @@ def summary(report, out_dir):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:  # noqa: BLE001 - exit code 1 must only ever mean "problems found"
+        traceback.print_exc()
+        cannot_run("doesitclick itself crashed. Please report it: https://github.com/aijacob/doesitclick/issues")

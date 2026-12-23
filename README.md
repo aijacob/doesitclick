@@ -66,6 +66,7 @@ For any other agent, copy `skills/doesitclick/` into its skills folder.
 python3 doesitclick.py index.html                     # one page, desktop and phone
 python3 doesitclick.py ./site --pages 20              # follow links through a site
 python3 doesitclick.py ./app --click                  # press every button
+python3 doesitclick.py site/blog/post.html --root site   # a page that uses /absolute paths
 python3 doesitclick.py block.html                     # an Elementor block or other fragment
 python3 doesitclick.py http://localhost:5173          # your dev server
 python3 doesitclick.py https://example.com --links    # a live site, without pressing anything
@@ -108,13 +109,13 @@ The report goes to the job summary.
 
 ## How the button test works
 
-Each button gets a freshly loaded page, so one press can't affect the next. doesitclick watches for script errors, page changes, navigation, dialogs, downloads, requests and pixels that moved, then gives a verdict:
+Each button gets a freshly loaded page, so one press can't affect the next. doesitclick watches for script errors, page changes, navigation, dialogs, downloads, requests and pixels that moved. It also notices jobs that leave no trace on the page, such as copying, printing, saving to browser storage or opening a file picker. Then it gives a verdict:
 
 | Verdict | Meaning |
 |---|---|
 | ok | Something happened. Whether it was the right thing is for a real test to say |
 | error | The press threw a script error |
-| dead | Nothing visible happened |
+| dead | Nothing happened that doesitclick can detect |
 | blocked | A pointer can't reach the button |
 | unclear | The page was already animating, so check by hand |
 
@@ -125,6 +126,7 @@ It presses the first 40 buttons on the page and refuses to press anything on a l
 - Elementor blocks and other HTML fragments, with no `<html>` around them, are checked inside a plain page.
 - On Arabic and other right-to-left pages, overflow is measured from the correct side.
 - For browser games, compressed `.br` and `.gz` build files are served with the right headers, and `--wait-for` waits for a console line. Buttons drawn inside a canvas can't be found automatically.
+- Web components are checked inside their open shadow roots.
 
 ## What it doesn't do
 
@@ -132,7 +134,7 @@ It won't tell you whether a design looks good or a checkout charges the right am
 
 ## Contributing
 
-Found a false alarm or a miss? [Open an issue](https://github.com/aijacob/doesitclick/issues/new/choose) with the smallest page that shows it. The self-test covers 35 cases, each a page that must be flagged or left alone:
+Found a false alarm or a miss? [Open an issue](https://github.com/aijacob/doesitclick/issues/new/choose) with the smallest page that shows it. The self-test covers 63 cases, each a page that must be flagged or left alone:
 
 ```bash
 python skills/doesitclick/scripts/selftest.py

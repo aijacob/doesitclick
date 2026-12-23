@@ -15,5 +15,5 @@ body:
   - type: input
     attributes:
       label: Version and operating system
-      placeholder: doesitclick 1.0.0, Windows 11
+      placeholder: doesitclick 1.1.0, Windows 11
     validations: {required: true}

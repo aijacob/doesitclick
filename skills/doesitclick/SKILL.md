@@ -31,6 +31,7 @@ Use a scratch folder for `--out` so screenshots don't land in the user's project
 | Option | Use |
 |---|---|
 | `--viewports mobile,360x640,500x800:desktop` | Sizes. A short side of 500px or less is emulated as a phone; `:mobile`, `:tablet` or `:desktop` overrides that |
+| `--root FOLDER` | For one file from a larger site, so `/css/style.css` style paths resolve. `../` paths work without it |
 | `--pages N` | Follow same-site links and check up to N pages |
 | `--links` | Look for 404s among same-site links (always on for local files) |
 | `--click` | Press each button on a fresh load of the page; see section 3 |
@@ -51,7 +52,7 @@ Open them with your image viewer every time. The checker can't see unreadable te
 
 - **ok**: something happened. It does not mean the right thing happened.
 - **error**: pressing it threw a script error.
-- **dead**: nothing visible happened. Usually a missing handler, but it can be right, for example an already selected tab.
+- **dead**: nothing detectable happened. Usually a missing handler, but it can be right, for example an already selected tab.
 - **blocked**: a pointer can't reach it.
 - **unclear**: the page was already animating, so test it by hand.
 
