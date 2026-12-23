@@ -2,7 +2,7 @@ name: "doesitclick page check"
 description: "Load your pages in a real browser, press every button, and fail on errors, broken links and broken layouts."
 author: "Athul Iyju Jacob"
 branding:
-  icon: "mouse-pointer"
+  icon: "check-square"
   color: "yellow"
 inputs:
   target:
