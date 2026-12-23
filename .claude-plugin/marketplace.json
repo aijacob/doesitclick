@@ -10,7 +10,7 @@
       "name": "doesitclick",
       "source": "./",
       "description": "Checks web pages in a real browser: dead and crashing buttons, script errors, broken links and images, blank pages, covered controls and layouts that break on phones.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "testing",
       "keywords": ["playwright", "browser-testing", "website-testing", "qa", "smoke-test", "responsive"]
     }

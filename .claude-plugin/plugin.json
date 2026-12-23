@@ -1,6 +1,6 @@
 {
   "name": "doesitclick",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Checks web pages in a real browser: presses every button, finds script errors, broken links and images, blank pages, covered controls and layouts that break on phones, and saves screenshots.",
   "author": {
     "name": "Athul Iyju Jacob",

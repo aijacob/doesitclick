@@ -1,0 +1,21 @@
+name: macos
+# Separate from ci because GitHub often cancels Mac jobs when it runs out of Mac machines,
+# and a full queue should not read as a broken build.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install playwright
+      - run: python -m playwright install chromium
+      - run: python skills/doesitclick/scripts/selftest.py
