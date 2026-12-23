@@ -1,16 +1,17 @@
 name: macos
-# Separate from ci because GitHub often cancels Mac jobs when it runs out of Mac machines,
-# and a full queue should not read as a broken build.
+# Started by hand, before a release. GitHub often has no Mac machine free and cancels
+# the job after 15 minutes, which would mark every commit as failed.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Mac runner to use"
+        default: "macos-latest"
 permissions:
   contents: read
 jobs:
   test:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
