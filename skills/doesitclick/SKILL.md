@@ -1,7 +1,7 @@
 ---
 name: doesitclick
 description: Test, screenshot and debug web pages and front-end code in a real headless browser with Playwright. Use whenever the user wants to test or check a web page, website, HTML/CSS/JS file, Elementor HTML block, web app, browser game or WebGL build (Unity, Godot, Phaser, three.js) or UI component; see whether buttons, forms, menus, links or navigation actually work; find console errors, broken links, broken images or blank pages; take screenshots at desktop and phone sizes; check a layout on mobile, in dark mode or in Arabic/RTL; or write and fix Playwright tests. Also use it to verify a page you just built or edited before handing it over, even if the user did not say "test". Checks whether a page works, not whether its design looks good.
-license: MIT
+license: Apache-2.0
 ---
 
 # doesitclick

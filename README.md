@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.png" alt="doesitclick: press every button, load every page, see what breaks" width="100%"></p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-ffd43b?style=flat-square&labelColor=17150f"></a>
+  <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache_2.0-ffd43b?style=flat-square&labelColor=17150f"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-ffd43b?style=flat-square&labelColor=17150f">
   <img alt="Runs on Playwright" src="https://img.shields.io/badge/runs%20on-Playwright-ffd43b?style=flat-square&labelColor=17150f">
   <img alt="Agent Skill" src="https://img.shields.io/badge/agent%20skill-Claude%20Code%20%7C%20claude.ai%20%7C%20Codex%20%7C%20Cursor-ffd43b?style=flat-square&labelColor=17150f">
@@ -144,4 +144,10 @@ python skills/doesitclick/scripts/selftest.py
 
 Built by **[Athul Iyju Jacob](https://athuliyjujacob.com)**. Also by him: [unbot](https://github.com/aijacob/unbot), a linter for writing that sounds like a bot, and [preflight](https://github.com/aijacob/preflight), a security check to run before launch.
 
-[MIT](LICENSE) © 2026 Athul Iyju Jacob
+[Apache 2.0](LICENSE) © 2026 Athul Iyju Jacob
+
+**Using doesitclick in your own project?** If you share it or something built on it, keep the [NOTICE](https://github.com/aijacob/doesitclick/blob/main/NOTICE) file with it, as the license asks. A visible credit is optional and always welcome:
+
+```md
+[![Made with doesitclick](https://img.shields.io/badge/made_with-doesitclick-ffd43b)](https://github.com/aijacob/doesitclick)
+```

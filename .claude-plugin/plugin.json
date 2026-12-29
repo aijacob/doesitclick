@@ -8,6 +8,6 @@
   },
   "homepage": "https://github.com/aijacob/doesitclick",
   "repository": "https://github.com/aijacob/doesitclick",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "keywords": ["playwright", "browser-testing", "website-testing", "qa", "smoke-test", "responsive", "screenshots", "broken-links", "accessibility", "elementor", "webgl", "rtl"]
 }
