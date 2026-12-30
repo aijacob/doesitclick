@@ -93,7 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: aijacob/doesitclick@v1
+      - uses: aijacob/doesitclick@v1.1.0
         with:
           target: ./public
           pages: 20
